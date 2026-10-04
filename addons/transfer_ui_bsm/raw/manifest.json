@@ -1,0 +1,54 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Transfer UI BSM Provider",
+    "description": "Connects Transfer UI to BSM API for Minecraft through the generic Transfer UI Provider API.",
+    "uuid": "a8f747c8-c74e-4f2c-a94a-37e503c91410",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      26,
+      52
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "2b78b041-daca-4d32-9715-ec225219a2ef",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "f74e2670-84c4-4d66-b784-31d1cf10cba5",
+      "version": [
+        1,
+        0,
+        0
+      ],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.10.0"
+    },
+    {
+      "module_name": "@minecraft/server-admin",
+      "version": "1.0.0-beta"
+    },
+    {
+      "module_name": "@minecraft/server-ui",
+      "version": "2.2.0"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 {
   "format_version": 2,
   "header": {
-    "description": "Transfer UI 3.0.0 - server navigation with optional BSM API integration",
+    "description": "Transfer UI 3.0.0 - focused server transfers, navigation, and generic provider API",
     "name": "Transfer UI",
     "uuid": "63439426-8efe-4f66-8c21-0be8a6cac032",
     "min_engine_version": [
