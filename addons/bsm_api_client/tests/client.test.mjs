@@ -207,3 +207,17 @@ test('missing credentials and untrusted raw destinations fail before dispatch',a
   await assert.rejects(c.api.BsmApi.request('/api/account','GET',undefined,undefined,{authorization:'Bearer other'}),/Cannot override/);
   assert.equal(c.requests.length,0);
 });
+
+test('WebSocket access changes revalidate integration HTTP readiness',async()=>{
+  const c=await client();
+  await c.control({action:'status'});
+  await c.control({action:'subscribe',topic:'resource-monitor:survival',consumerId:'test'});
+  const socket=c.sockets[0];
+  socket.message({message:'{"status":"success","message":"Authenticated successfully"}'});
+  c.setResponse({status:401,body:'{}'});
+  socket.message({message:'{"type":"access_changed"}'});
+  assert.equal(c.api.BsmApi.status().httpReady,false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(c.api.BsmApi.status().httpReady,false);
+  assert.equal(c.requests.filter(r=>r.url.endsWith('/api/account')).length,2);
+});

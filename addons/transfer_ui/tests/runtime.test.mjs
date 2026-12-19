@@ -135,7 +135,7 @@ test('stale admin forms cannot overwrite a newer draft and publish preview check
  const changed=JSON.parse(saved);changed.draftRevision++;changed.settings.title='Another Title';n.properties.set('transferhub:draft',JSON.stringify(changed));preview.buttons.find(b=>b.label==='Publish This Draft').fn();await n.step(5);assert.notEqual(JSON.parse(n.properties.get('transferhub:data')).settings.title,'New Title');
 });
 test('targeted reconciliation emits player deltas and uses exact subscriptions',async()=>{
- const n=await network();await n.step(150);assert.ok(!n.client.namespace.BsmApi.status().subscriptions.includes('*'));assert.ok(n.client.namespace.BsmApi.status().subscriptions.includes('event:after_server_players_change'));
+ const n=await network();await n.step(150);assert.ok(!n.client.namespace.BsmApi.status().subscriptions.includes('*'));assert.ok(n.client.namespace.BsmApi.status().subscriptions.includes('event:after_server_players_change'));assert.ok(!n.client.namespace.BsmApi.status().subscriptions.includes('event:after_properties_change'));assert.ok(!n.client.namespace.BsmApi.status().subscriptions.includes('event:after_set_server_setting'));
  const sent=[];n.onEvent(ev=>sent.push(ev.id));n.setResponse(req=>req.url.endsWith('/summary')?{status:200,body:JSON.stringify({name:'survival',version:'test',status:'RUNNING',player_count:1,players:[{name:'Alex',xuid:'123'}]})}:null);
  n.chunk('bsmapi:event',{raw:JSON.stringify({topic:'event:after_server_players_change',data:{server_name:'survival'}})},'join');await n.step(80);
  assert.ok(sent.includes('transferui:presence:upsert'));assert.ok(!sent.includes('transferui:presence:snapshot'));

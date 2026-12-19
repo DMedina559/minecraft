@@ -495,6 +495,7 @@ function health(state = "ready", message = "") {
       bsmApiAuthenticated: apiStatus?.authenticated ?? false,
       bsmHttpReady: apiStatus?.httpReady ?? false,
       bsmHttpAuthenticated: apiStatus?.httpAuthenticated ?? false,
+      bsmHttpError: apiStatus?.httpLastError ?? "",
       bsmWebsocketState: apiStatus?.websocketState ?? apiStatus?.state ?? "unknown",
       ipcPending: pending.size,
       ipcQueue: eventQueue.length,
@@ -630,7 +631,7 @@ function requestApiStatus() {
   }))
 }
 // Transfer BSM explicitly owns its live BSM subscription. The API client itself starts with no topics.
-const GLOBAL_TOPICS = ["event:after_server_install", "event:after_server_update", "event:after_delete_server_data", "event:after_server_start", "event:after_server_stop", "event:after_server_status_change", "event:after_server_players_change", "event:after_properties_change", "event:after_set_server_setting"];
+const GLOBAL_TOPICS = ["event:after_server_install", "event:after_server_update", "event:after_delete_server_data", "event:after_server_start", "event:after_server_stop", "event:after_server_status_change", "event:after_server_players_change"];
 let ownedTopics = new Set();
 
 function requestApiSubscribe() {
@@ -784,7 +785,7 @@ async function sync(reason = "unspecified") {
     return
   }
   syncing = true;
-  runtimeState.beginGeneration();
+  const generation = runtimeState.beginGeneration();
   enrichmentGeneration++;
   phase = "discovering";
   health(hasSnapshot ? "ready" : "connecting", "Discovering BSM servers...");
@@ -866,7 +867,10 @@ async function sync(reason = "unspecified") {
       if (!allowedIds.has(candidates[i].name)) candidates.splice(i, 1);
     phase = "enriching-players";
     const players = await enrichPlayerState(candidates, destinations, self);
-    const generation = runtimeState.generation;
+    if (generation !== runtimeState.generation || !apiStatus?.httpReady) {
+      syncQueued = true;
+      return;
+    }
     runtimeState.replace(destinations, players, generation);
     lastSync = {
       servers: servers.length,
@@ -1105,6 +1109,13 @@ function handleEvent(ev) {
     const previousHttpReady = !!apiStatus?.httpReady;
     apiSeen = true;
     apiStatus = r;
+    if (previousHttpReady && !r.httpReady) {
+      runtimeState.beginGeneration();
+      enrichmentGeneration++;
+      endpointCache.clear();
+      lastSync.error = r.httpLastError || "BSM HTTP authentication unavailable";
+      health("degraded", lastSync.error);
+    }
     if (!hasSnapshot) phase = r.httpReady ? "bsm-http-ready" : "waiting-for-bsm-http";
     if (first) console.log(`[${NAME}] BSM API detected: v${r.version??"?"}, state=${r.state??"unknown"}, httpReady=${!!r.httpReady}.`);
     if (first || previousState !== r.state || previousHttpReady !== !!r.httpReady) {
