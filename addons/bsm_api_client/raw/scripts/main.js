@@ -532,6 +532,9 @@ async function connectWs(force = false) {
               topic: t
             });
             status();
+          } else if (["access_changed", "policy_changed", "credentials_changed"].includes(x.type)) {
+            setHttpReady(false, "BSM authorization changed; verifying integration access");
+            probeHttp();
           }
         } catch {}
         emit("bsmapi:event", {
