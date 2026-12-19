@@ -1,0 +1,69 @@
+name: Sync Contracts
+
+on:
+  repository_dispatch:
+    types: [bsm-contract-updated]
+  workflow_dispatch:
+    inputs:
+      backend_sha:
+        description: Exact bedrock-server-manager commit SHA or ref
+        required: false
+        default: dev
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  resolve-target:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      branch: ${{ steps.target.outputs.result }}
+    steps:
+      - name: Select branch containing contract generator
+        id: target
+        uses: actions/github-script@v9
+        env:
+          REQUESTED_BRANCH: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        with:
+          result-encoding: string
+          script: |
+            const requested = process.env.REQUESTED_BRANCH;
+            const path = 'scripts/generate_bsm_contract.py';
+            try {
+              await github.rest.repos.getContent({ ...context.repo, path, ref: requested });
+              return requested;
+            } catch (error) {
+              if (error.status !== 404 || requested !== process.env.DEFAULT_BRANCH) throw error;
+              const branch = 'refactor/transfer-ui';
+              await github.rest.repos.getContent({ ...context.repo, path, ref: branch });
+              return branch;
+            }
+
+  sync:
+    needs: resolve-target
+    uses: DMedina559/.github/.github/workflows/reusable-sync-contracts.yml@7e276ce9e2924ef65553c7e14b396490b2dde0c7
+    with:
+      target-branch: ${{ needs.resolve-target.outputs.branch }}
+      backend-ref: ${{ inputs.backend_sha || github.event.client_payload.backend_sha || 'dev' }}
+      contract-hash: ${{ github.event.client_payload.contract_hash || '' }}
+      setup-node: true
+      cache-npm: false
+      openapi-output: /tmp/backend-openapi.json
+      generate-command: python scripts/generate_bsm_contract.py /tmp/backend-openapi.json
+      verify-command: |
+        python scripts/generate_bsm_contract.py /tmp/backend-openapi.json --check
+        python scripts/build_transfer_packs.py
+        node --experimental-vm-modules --test addons/transfer_ui/tests/*.test.mjs addons/bsm_api_client/tests/client.test.mjs
+        python -m unittest discover -s scripts/tests -v
+      pr-title: 'feat(api): sync generated BSM contract from bedrock-server-manager'
+    secrets:
+      SYNC_APP_ID: ${{ secrets.SYNC_APP_ID }}
+      SYNC_APP_PRIVATE_KEY: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+      CROSS_REPO_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
