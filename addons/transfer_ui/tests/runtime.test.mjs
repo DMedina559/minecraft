@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 
-async function network(){
+async function network({websocketAvailable=true}={}){
   const root=fileURLToPath(new URL('../../../',import.meta.url));
   const tasks=new Map(),receivers=[],loaders=[],events=[],observers=[],forms=[],transfers=[],requests=[],properties=new Map(),messages=[],logs=[],sockets=[];let tick=0,seq=0,online=true,modalHook=null,dropHook=null,writeHook=null;
   const player={id:'player-1',name:'Alex',typeId:'minecraft:player',playerPermissionLevel:0,dimension:{id:'minecraft:overworld'},hasTag:()=>false,getTags:()=>[],sendMessage(message){messages.push(message);if(process.env.DEBUG)console.log(message)},getDynamicProperty:k=>properties.get('p:'+k),setDynamicProperty:(k,v)=>properties.set('p:'+k,v)};
@@ -27,8 +27,8 @@ async function network(){
     const mods={
       '@minecraft/server':synthetic({system,world,PlayerPermissionLevel:{Operator:2}}),
       '@minecraft/server-ui':synthetic({CustomForm:Form,MessageFormData:Form,MessageBox:Form,ObservableString:Observable,ObservableBoolean:Observable,ObservableNumber:Observable}),
-      '@minecraft/server-admin':synthetic({variables:{get:k=>variables[k]},secrets:{get:()=>({secret:true})},transferPlayer:(p,target)=>transfers.push({p,target})}),
-      '@minecraft/server-net':synthetic({HttpRequest,HttpHeader,HttpRequestMethod:{Get:'GET',Post:'POST',Put:'PUT',Patch:'PATCH',Delete:'DELETE'},http:{request:async req=>{requests.push(req);if(responseHook){const result=await responseHook(req);if(result)return result}const path=req.url.replace('http://bsm','');let data;if(path.endsWith('/auth/token'))data={access_token:'jwt'};else if(path==='/api/servers')data={status:'success',servers:[{name:'survival',version:'test',status:'RUNNING',player_count:1}]};else if(path.endsWith('/summary'))data={name:'survival',status:'RUNNING',player_count:1,players:[],version:'test'};else if(path.endsWith('/properties/get'))data={status:'success',raw_content:'',properties:{'server-port':'19140','server-portv6':'19141'}};else data={status:'success'};return {status:200,body:JSON.stringify(data)}}},websocket:{connect:async()=>{const socket={isOpen:true,send(text){if(JSON.parse(text).action==='authenticate')schedule(()=>socket.message({message:JSON.stringify({status:'success',message:'Authenticated successfully'})}),1)},close(){this.isOpen=false},afterEvents:{message:{subscribe(fn){socket.message=fn}},close:{subscribe(){}}}};sockets.push(socket);return socket}}})
+      '@minecraft/server-admin':synthetic({variables:{get:k=>variables[k]},secrets:{get:k=>k==="bsmApiAuthorization"?{toString(){throw Error("Secret must stay opaque")}}:undefined},transferPlayer:(p,target)=>transfers.push({p,target})}),
+      '@minecraft/server-net':synthetic({HttpRequest,HttpHeader,HttpRequestMethod:{Get:'GET',Post:'POST',Put:'PUT',Patch:'PATCH',Delete:'DELETE'},http:{request:async req=>{requests.push(req);if(responseHook){const result=await responseHook(req);if(result)return result}const path=req.url.replace('http://bsm','');let data;if(path==='/api/servers')data={status:'success',servers:[{name:'survival',version:'test',status:'RUNNING',player_count:1}]};else if(path.endsWith('/summary'))data={name:'survival',status:'RUNNING',player_count:1,players:[],version:'test'};else if(path.endsWith('/properties/get'))data={status:'success',raw_content:'',properties:{'server-port':'19140','server-portv6':'19141'}};else data={status:'success'};return {status:200,body:JSON.stringify(data)}}},websocket:{connect:async()=>{if(!websocketAvailable)throw Error("WebSocket unavailable");const socket={isOpen:true,send(text){if(JSON.parse(text).action==='authenticate')schedule(()=>socket.message({message:JSON.stringify({status:'success',message:'Authenticated successfully'})}),1)},close(){this.isOpen=false},afterEvents:{message:{subscribe(fn){socket.message=fn}},close:{subscribe(){}}}};sockets.push(socket);return socket}}})
     };
     async function load(path){if(mods[path])return mods[path];const mod=new vm.SourceTextModule(await readFile(path,'utf8'),{context,identifier:path});mods[path]=mod;await mod.link((name,parent)=>load(name.startsWith('@')?name:fileURLToPath(new URL(name,'file://'+parent.identifier))));return mod}
     const mod=await load(root+`addons/${addon}/raw/scripts/main.js`);await mod.evaluate();modulesByPack.push(mods);return mod;
@@ -213,13 +213,21 @@ test('folder restrictions apply to search, favorites and transfer dispatch',asyn
  n.player.playerPermissionLevel=2;n.send('transferui:control',{action:'transfer',player:n.player.id,destinationId:'child'});await n.step(10);assert.equal(n.transfers.length,1);
 });
 
-test('deadline is checked again after authentication before a modifying dispatch',async()=>{
- const n=await network();await n.step(150);let authenticate;
- n.setResponse(req=>req.url.endsWith('/auth/token')?new Promise(resolve=>authenticate=resolve):req.url.endsWith('/force-refresh')?{status:401,body:'{}'}:null);
- const refresh=n.client.namespace.BsmApi.request('/force-refresh').catch(()=>{});await n.step(5);assert.ok(authenticate);
- n.chunk('bsmapi:request',{path:'/expired-during-auth',method:'DELETE',deadline:n.now()+200},'auth-deadline');await n.step(10);
- n.setResponse(()=>null);authenticate({status:200,body:'{"access_token":"jwt"}'});await n.step(20);
- assert.ok(!n.requests.some(r=>r.url.endsWith('/expired-during-auth')));
+test('revoked integration token stops HTTP readiness without retrying mutations',async()=>{
+ const n=await network();await n.step(150);
+ n.setResponse(req=>req.url.endsWith('/mutation')||req.url.endsWith('/api/account')?{status:401,body:'{}'}:null);
+ await assert.rejects(n.client.namespace.BsmApi.request('/mutation','DELETE'),e=>e.status===401);
+ await n.step(10);
+ assert.equal(n.client.namespace.BsmApi.status().httpReady,false);
+ assert.equal(n.requests.filter(r=>r.url.endsWith('/mutation')).length,1);
+ assert.ok(!n.requests.some(r=>r.url.endsWith('/auth/token')));
+});
+test('provider can discover servers with integration HTTP access and no WebSocket',async()=>{
+ const n=await network({websocketAvailable:false});await n.step(150);
+ assert.equal(n.client.namespace.BsmApi.status().httpReady,true);
+ assert.equal(n.client.namespace.BsmApi.status().websocketAuthenticated,false);
+ assert.ok(n.requests.some(r=>r.url.endsWith('/api/servers')));
+ assert.ok(!n.requests.some(r=>r.url.endsWith('/auth/token')));
 });
 test('incomplete transaction does not consume revision needed by its repaired retry',async()=>{
  const n=await network();await n.step(150);const results=[];n.onEvent(ev=>{if(ev.id==='transferui:provider:transaction:result'){const frame=JSON.parse(ev.message);if(frame.total===1)results.push(JSON.parse(frame.data))}});
