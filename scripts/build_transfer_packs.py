@@ -79,14 +79,12 @@ def build(output: Path, root: Path = ROOT) -> list[Path]:
         for name, content in sorted(products.items())
     )
     (output / "SHA256SUMS").write_text(checksums, encoding="utf-8")
-    # The BSM authentication plugin/configuration stay outside Minecraft pack payloads.
+    # Configuration examples stay outside Minecraft pack payloads.
     for name in PACKS:
         for source in sorted((root / "addons" / name).glob("*.example")):
             (output / f"{name}-{source.name}").write_bytes(source.read_bytes())
         readme = root / "addons" / name / "README.md"
         (output / f"{name}-README.md").write_bytes(readme.read_bytes())
-    plugin = root / "addons" / "bsm_api_client" / "bsm_addon_api_bridge.py"
-    (output / plugin.name).write_bytes(plugin.read_bytes())
     return paths
 
 

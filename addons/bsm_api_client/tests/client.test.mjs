@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 
-async function client(){
+const opaqueSecret=Object.freeze({toString(){throw Error("Secret must not be converted to text")}});
+async function client({configured=true}={}){
   const context=vm.createContext({console,Date,Map,Set,Promise,JSON,Error,Number,Object,Array,String,encodeURIComponent});
   const requests=[], timers=[], sockets=[], intervals=[];let receive;
   let response={status:200,body:'{}'};
@@ -14,8 +15,8 @@ async function client(){
   const synthetic=(exports)=>new vm.SyntheticModule(Object.keys(exports),function(){for(const [k,v] of Object.entries(exports))this.setExport(k,v)},{context});
   const modules={
     '@minecraft/server':synthetic({system}),
-    '@minecraft/server-admin':synthetic({variables:{get:k=>k==='bsmApiUrl'?'http://bsm':undefined},secrets:{get:()=>({secret:true})}}),
-    '@minecraft/server-net':synthetic({HttpRequest,HttpHeader,HttpRequestMethod:{Get:'GET',Post:'POST',Put:'PUT',Patch:'PATCH',Delete:'DELETE'},http:{request:async r=>{requests.push(r);return r.url.endsWith('/auth/token')?{status:200,body:'{"access_token":"jwt"}'}:response}},websocket:{connect:async()=>{const c={isOpen:true,sent:[],send(m){this.sent.push(JSON.parse(m))},close(){this.isOpen=false},afterEvents:{message:{subscribe(fn){c.message=fn}},close:{subscribe(fn){c.closed=fn}}}};sockets.push(c);return c}}})
+    '@minecraft/server-admin':synthetic({variables:{get:k=>k==='bsmApiUrl'?'http://bsm':undefined},secrets:{get:k=>configured&&k==="bsmApiAuthorization"?opaqueSecret:undefined}}),
+    '@minecraft/server-net':synthetic({HttpRequest,HttpHeader,HttpRequestMethod:{Get:'GET',Post:'POST',Put:'PUT',Patch:'PATCH',Delete:'DELETE'},http:{request:async r=>{requests.push(r);return response}},websocket:{connect:async(url,headers)=>{const c={url,headers,isOpen:true,sent:[],send(m){this.sent.push(JSON.parse(m))},close(){this.isOpen=false},afterEvents:{message:{subscribe(fn){c.message=fn}},close:{subscribe(fn){c.closed=fn}}}};sockets.push(c);return c}}})
   };
   async function load(path){if(modules[path])return modules[path];const m=new vm.SourceTextModule(await readFile(path,'utf8'),{context,identifier:path});modules[path]=m;await m.link((name,parent)=>load(name.startsWith('@')?name:fileURLToPath(new URL(name,`file://${parent.identifier}`))));return m}
   const main=await load(fileURLToPath(new URL('../raw/scripts/main.js',import.meta.url)));await main.evaluate();
@@ -49,6 +50,8 @@ test('server hints match exact envelope names',async()=>{
 test('WebSocket requires the real backend authentication acknowledgement',async()=>{
   const c=await client();await c.control({action:'subscribe',topic:'*',consumerId:'test'});
   const socket=c.sockets[0];assert.ok(socket);assert.equal(c.api.BsmApi.status().websocketAuthenticated,false);
+  assert.equal(socket.headers[0].name,'Authorization');assert.equal(socket.headers[0].value,opaqueSecret);
+  assert.deepEqual(socket.sent[0],{action:'authenticate'});
   socket.message({message:'{"status":"success","message":"Subscribed"}'});
   assert.equal(c.api.BsmApi.status().websocketAuthenticated,false);
   socket.message({message:'{"status":"success","message":"Authenticated successfully"}'});
@@ -139,7 +142,7 @@ test('health validates process identity and preserves degraded observations', as
   const result=await c.api.call('get_application_health');
   assert.deepEqual(JSON.parse(JSON.stringify(result)),health);
   assert.equal(c.requests.at(-1).url,'http://bsm/api/health');
-  assert.ok(c.requests.at(-1).headers.some(h=>h.name==='Authorization'&&h.value==='Bearer jwt'));
+  assert.ok(c.requests.at(-1).headers.some(h=>h.name==='Authorization'&&h.value===opaqueSecret));
   assert.ok(!c.requests.at(-1).headers.some(h=>h.name==='X-BSM-Readiness-Token'));
   for(const field of ['pid','version']){
    const invalid={...health};delete invalid[field];
@@ -175,3 +178,32 @@ test('plugin metadata preserves runtime status and declared permission scopes',a
  assert.equal(JSON.stringify(c.api.operations.custom.access),JSON.stringify(access));
  assert.equal(JSON.stringify(c.api.operations.custom.security),JSON.stringify([{bearer:[]}]));
  });
+
+test('integration credentials stay opaque and rejected operations are not retried',async()=>{
+  const c=await client();
+  assert.equal(c.api.BsmApi.status().httpReady,false);
+  await c.control({action:'status'});
+  assert.equal(c.api.BsmApi.status().httpReady,true);
+  assert.equal(c.requests[0].url,'http://bsm/api/account');
+  assert.equal(c.requests[0].headers.find(h=>h.name==='Authorization').value,opaqueSecret);
+  c.setResponse({status:401,body:'{"detail":"Not authenticated"}'});
+  await assert.rejects(c.api.BsmApi.request('/mutation','POST',{}),e=>e.status===401);
+  assert.equal(c.api.BsmApi.status().httpReady,false);
+  assert.equal(c.requests.filter(r=>r.url.endsWith('/mutation')).length,1);
+  assert.ok(!c.requests.some(r=>r.url.endsWith('/auth/token')));
+  c.setResponse({status:200,body:'{}'});
+  await c.control({action:'status'});
+  assert.equal(c.api.BsmApi.status().httpReady,true);
+});
+
+test('missing credentials and untrusted raw destinations fail before dispatch',async()=>{
+  const missing=await client({configured:false});
+  await missing.control({action:'status'});
+  assert.equal(missing.api.BsmApi.status().httpReady,false);
+  assert.match(missing.api.BsmApi.status().httpLastError,/bsmApiAuthorization/);
+  assert.equal(missing.requests.length,0);
+  const c=await client();
+  await assert.rejects(c.api.BsmApi.request('@other.example/path'),/configured API origin/);
+  await assert.rejects(c.api.BsmApi.request('/api/account','GET',undefined,undefined,{authorization:'Bearer other'}),/Cannot override/);
+  assert.equal(c.requests.length,0);
+});

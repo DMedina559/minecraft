@@ -71,6 +71,6 @@ python scripts/build_transfer_packs.py
 python -m unittest discover -s scripts/tests -v
 ```
 
-Output is in `dist/transfer-ui/`: three versioned `.mcpack` files, `transfer_ui_bsm_bundle.mcaddon`, SHA-256 checksums, setup examples, READMEs, and the separate BSM authentication plugin. Zip entries use fixed timestamps, permissions, and ordering; every archive entry is verified against source. The existing 1.1.0 archive remains historical. GitHub Actions builds and uploads `transfer-ui-packs` after the addon tests pass; it does not publish a release or merge the branch.
+Output is in `dist/transfer-ui/`: three versioned `.mcpack` files, `transfer_ui_bsm_bundle.mcaddon`, SHA-256 checksums, setup examples and READMEs; no backend authentication plugin is required. Zip entries use fixed timestamps, permissions, and ordering; every archive entry is verified against source. The existing 1.1.0 archive remains historical. GitHub Actions builds and uploads `transfer-ui-packs` after the addon tests pass; it does not publish a release or merge the branch.
 
 Before merging/releasing, install the generated packs on a compatible Bedrock server with Beta APIs enabled. Use two different destination ports and verify manual/configured transfers, confirmation, cancellation, inherited folder restrictions, player join/leave updates, BSM disconnect/recovery, publish/restore, and world-restart persistence. Check NetherNet separately if enabled. These in-game checks require a running server and cannot be replaced by the simulated tests.

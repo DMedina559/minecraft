@@ -4,7 +4,9 @@ Optional adapter between **Transfer UI 3.0.0** and **BSM API for Minecraft 1.1.0
 
 ## Setup
 
-Install all three behavior packs and configure the BSM API client and authentication plugin according to `../bsm_api_client/README.md`.
+Install all three behavior packs and configure the BSM API client with a named integration token according to `../bsm_api_client/README.md`.
+
+For Transfer UI, grant `account:read`, `servers:read`, `servers:inspect`, and `properties:read` on the intended servers. Use an owner role that can grant these permissions (moderator or administrator); no lifecycle, write, or identity administration permissions are needed. Global and per-server event subscriptions are filtered by BSM. Restrict the token to the destinations it should discover.
 
 Set `variables.json`:
 
