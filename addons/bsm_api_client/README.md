@@ -10,9 +10,17 @@ Enable Beta APIs and add `@minecraft/server-net` to `config/default/permissions.
 ## Configuration
 `variables.json`: `bsmApiUrl` (and optional `bsmApiWsUrl`).
 
-`secrets.json`: `bsmApiUsername`, `bsmApiPassword`.
+Create a named integration token in BSM's account security settings, then set the complete bearer header in BDS `secrets.json`:
 
-Install `bsm_addon_api_bridge.py` as a BSM plugin and restart BSM. JWTs remain in this pack's memory only.
+```json
+{
+  "bsmApiAuthorization": "Bearer bsm_it_REPLACE_WITH_INTEGRATION_TOKEN"
+}
+```
+
+The `Bearer ` prefix is required because Bedrock resolves the opaque SecretString only when sending a header. The token is never converted to JavaScript text or transmitted through ScriptEvents. Use HTTPS/WSS for non-loopback endpoints. The client checks HTTP readiness using `GET /api/account` (`account:read`); grant only the additional permissions required by installed addons. BSM must support bearer headers on WebSocket upgrades for live updates. HTTP polling continues independently when WebSocket authentication is unavailable.
+
+Existing installations should replace the username/password secrets with the named token, remove the old login bridge plugin, and restart BDS after changing its secrets. Expired or revoked tokens require replacement; the client does not log in or retry rejected operations.
 
 ## Add-on IPC
 Requests use `bsmapi:request`; responses use `bsmapi:response`; WebSocket messages use `bsmapi:event`; connection state uses `bsmapi:status`. Payloads are chunked automatically to stay below ScriptEvent message limits.
@@ -44,19 +52,18 @@ Chunk receivers bound message/chunk sizes and incomplete stream counts, reject m
 
 IPC HTTP requests use two active slots and at most 64 waiters. Waiting requests expire after 400 ticks; overflow receives an explicit error. Incoming tick-queue overload receives a 429 response when the request ID is available. Status includes active/waiting HTTP requests and queue metrics.
 
-Use a BSM account with permissions appropriate for the installed addons. Operator-only Minecraft provider actions are checked locally, while BSM enforces that account's HTTP permissions. Other installed scripts can observe or emit ScriptEvents; this bus is not a security boundary between addons.
+Use a named BSM integration token with permissions appropriate for the installed addons. Operator-only Minecraft provider actions are checked locally, while BSM enforces the token's HTTP permissions. Other installed scripts can observe or emit ScriptEvents; this bus is not a security boundary between addons.
 
 ## IPC deadlines and cancellation
 
-Requests may include a `consumerId` and an absolute Unix-millisecond `deadline` in the payload. The client checks the deadline before acquiring a slot, after authentication, immediately before each HTTP dispatch/retry, and when processing the response. Requests without a deadline receive a 20-second budget from receipt for compatibility; consumers should supply the absolute deadline so time spent assembling/queuing messages is included.
+Requests may include a `consumerId` and an absolute Unix-millisecond `deadline` in the payload. The client checks the deadline before acquiring a slot, immediately before HTTP dispatch, and when processing the response. Requests without a deadline receive a 20-second budget from receipt for compatibility; consumers should supply the absolute deadline so time spent assembling/queuing messages is included.
 
 Cancel a queued request with `{ "action": "cancel-request", "consumerId": "your-addon", "requestId": "request-stream-id" }` on `bsmapi:control`. Consumer/request IDs must match. Cancellation arriving before request assembly is remembered temporarily. Once HTTP has been dispatched, cancellation cannot undo the operation: a late/expired result explicitly says the operation may have completed. Do not blindly retry a modifying request after an uncertain dispatch result.
 
 
 The bundled operation catalog now includes the backend's event catalog/activity
 and web runtime status/shutdown contracts. Call them by operation ID through
-`BSM_API.call`/the existing IPC operation interface. They require administrator
-credentials. Submit `{body:{}}` to `shutdown_web_runtime`; its 202 receipt means
+`BSM_API.call`/the existing IPC operation interface. They require the corresponding permissions. Submit `{body:{}}` to `shutdown_web_runtime`; its 202 receipt means
 cleanup was accepted, not completed, and has no background-task ID. Core event
 WebSocket envelopes retain `event_id` and `correlation_id`. Custom HTTP event
 triggers must name a declared custom event; built-in/private events are not
@@ -66,7 +73,7 @@ external emission targets. Regenerate using the canonical backend exporter and
 
 ## Backend diagnostics
 
-Administrator accounts can call `get_application_diagnostics`, `get_subsystem_diagnostics` (with `path: {subsystem: "runtime"}`), `get_diagnostic_history`, `get_diagnostic_runs`, `get_diagnostic_trace`, `get_diagnostic_report`, and `compare_diagnostic_snapshots` through the existing operation-ID interface.
+Integration tokens with the required administrative permissions can call `get_application_diagnostics`, `get_subsystem_diagnostics` (with `path: {subsystem: "runtime"}`), `get_diagnostic_history`, `get_diagnostic_runs`, `get_diagnostic_trace`, `get_diagnostic_report`, and `compare_diagnostic_snapshots` through the existing operation-ID interface.
 
 History and trace accept `query: {limit: 50, cursor: "…"}`; continue only with a cursor returned by the backend. History also supports subsystem, instance, owner, outcome, code, operation, and correlation filters. A trace may have unavailable event/task/history sources; inspect the availability flags independently. Snapshot comparison sends `body: {before, after}`; counter deltas depend on matching instance IDs.
 
@@ -83,13 +90,11 @@ names are backend-defined strings; retain unfamiliar names. These plugin
 capabilities describe backend API and filesystem access, separately from the
 HTTP permissions of the account used by this Minecraft client.
 
-The authentication bridge declares an empty plugin capability list because it
-does not call scoped plugin APIs or access host storage through the plugin API.
-The bundled plugin permission metadata targets backend `feat/plugin-permissions`;
-regenerate against backend `dev` once that feature is merged.
-
 ## Standardized access metadata
 
 Bundled and discovered operations preserve `security` alternatives and `access` (`x-bsm-access`). Server logs require `servers:logs`; application logs require `application:logs`. Capability metadata is advisory; the backend enforces current credentials, server assignments, and contextual checks.
 
-The authentication bridge delegates to the standard backend login flow, including throttling, MFA and tracked sessions. MFA-enabled accounts must provide a current one-use code in `X-BSM-API-OTP` when authenticating; a missing factor is rejected by BSM. It does not mint an untracked token or bypass account security.
+Integration tokens are scoped by BSM's current permissions and server assignments.
+WebSocket connections send the same opaque authorization header during the
+upgrade and then an authentication frame without a token; the server validates
+expiry, revocation, and permissions as for any integration connection.

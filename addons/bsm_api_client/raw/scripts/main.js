@@ -56,8 +56,9 @@ const ws = {
   reconnect: null
 };
 const auth = {
-  token: "",
-  promise: null
+  ready: false,
+  lastError: "",
+  probe: null
 };
 const contractStatus = {
   source: "bundled",
@@ -80,12 +81,17 @@ function wsUrl() {
   return b ? b.replace(/^https:/, "wss:").replace(/^http:/, "ws:") + "/ws" : ""
 }
 
-function username() {
-  return secrets.get("bsmApiUsername")
+function authorizationHeader() {
+  const value = secrets.get("bsmApiAuthorization");
+  if (!value) throw Error("Set bsmApiAuthorization to the complete Bearer integration credential in secrets.json");
+  return new HttpHeader("Authorization", value);
 }
 
-function password() {
-  return secrets.get("bsmApiPassword")
+function setHttpReady(ready, error = "") {
+  if (auth.ready === ready && auth.lastError === error) return;
+  auth.ready = ready;
+  auth.lastError = error;
+  status();
 }
 
 function emit(id, obj) {
@@ -101,7 +107,7 @@ function emitIpcResponse(obj) {
 }
 
 function status() {
-  const httpAuthenticated = !!auth.token;
+  const httpAuthenticated = auth.ready;
   emit("bsmapi:status", {
     version: VERSION,
     state: ws.state,
@@ -111,7 +117,8 @@ function status() {
     websocketState: ws.state,
     websocketAuthenticated: ws.authenticated,
     ready: httpAuthenticated,
-    lastError: ws.lastError,
+    lastError: auth.lastError || ws.lastError,
+    httpLastError: auth.lastError,
     baseUrl: baseUrl(),
     wsUrl: wsUrl(),
     subscriptions: [...ws.topics],
@@ -128,49 +135,21 @@ function status() {
     }
   });
 }
-async function authenticate(force = false) {
-  if (auth.token && !force) return auth.token;
-  if (auth.promise) return auth.promise;
-  const b = baseUrl(),
-    u = username(),
-    p = password();
-  if (!b) throw Error("Set bsmApiUrl in variables.json");
-  if (!u || !p) throw Error("Set bsmApiUsername and bsmApiPassword in secrets.json");
-  auth.promise = (async () => {
-    const attempts = [{
-      path: "/minecraft-bsm-api/auth/token",
-      uh: "X-BSM-API-Username",
-      ph: "X-BSM-API-Password",
-      name: "BSM API bridge"
-    }, {
-      path: "/transfer-ui/auth/token",
-      uh: "X-TransferUI-Username",
-      ph: "X-TransferUI-Password",
-      name: "legacy Transfer UI bridge"
-    }];
-    let last = null;
-    for (const a of attempts) {
-      const r = new HttpRequest(`${b}${a.path}`);
-      r.method = HttpRequestMethod.Post;
-      r.timeout = 10;
-      r.headers = [new HttpHeader("Accept", "application/json"), new HttpHeader(a.uh, u), new HttpHeader(a.ph, p)];
-      const res = await http.request(r);
-      if (res.status === 404) {
-        last = res;
-        continue
-      }
-      if (res.status < 200 || res.status >= 300) throw Error(`${a.name} auth HTTP ${res.status}: ${res.body?.slice?.(0,200)??""}`);
-      const d = JSON.parse(res.body || "{}");
-      if (!d.access_token) throw Error(`${a.name} returned no access_token`);
-      auth.token = d.access_token;
-      auth.bridge = a.path;
-      status();
-      return auth.token
+// Validate the configured bearer against a protected endpoint, independently of
+// WebSocket support. Merely having a SecretString does not prove authentication.
+function probeHttp() {
+  if (auth.probe) return auth.probe;
+  auth.probe = (async () => {
+    try {
+      await rawRequest("/api/account");
+      setHttpReady(true);
+      return true;
+    } catch (e) {
+      setHttpReady(false, e?.status === 403 ? "Integration token requires account:read" : String(e?.message ?? e));
+      return false;
     }
-    const detail = last?.body?.slice?.(0, 200) ?? "";
-    throw Error(`Authentication bridge not found (HTTP 404). Install and enable bsm_addon_api_bridge.py in BSM, then restart the BSM web server.${detail?` BSM response: ${detail}`:""}`)
-  })().finally(() => auth.promise = null);
-  return auth.promise
+  })().finally(() => auth.probe = null);
+  return auth.probe;
 }
 
 function encodeQuery(q = {}) {
@@ -183,16 +162,20 @@ function encodeQuery(q = {}) {
   }
   return a.length ? "?" + a.join("&") : ""
 }
-async function rawRequest(path, method = "GET", body, query, headers = {}, retry = true, contentType = "application/json", detailed = false, guard = () => {}) {
+async function rawRequest(path, method = "GET", body, query, headers = {}, _retry = true, contentType = "application/json", detailed = false, guard = () => {}) {
   guard();
-  const token = await authenticate();
-  guard();
-  const r = new HttpRequest(`${baseUrl()}${path}${encodeQuery(query)}`);
+  const base = baseUrl();
+  if (!base) throw Error("Set bsmApiUrl in variables.json");
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\\\r\n]/.test(path)) throw Error("BSM request path must be relative to the configured API origin");
+  const r = new HttpRequest(`${base}${path}${encodeQuery(query)}`);
   r.method = METHOD[`${method}`.toUpperCase()];
   if (r.method === undefined) throw Error(`Unsupported HTTP method: ${method}`);
   r.timeout = 15;
-  const hs = [new HttpHeader("Accept", "application/json"), new HttpHeader("Authorization", `Bearer ${token}`)];
-  for (const [k, v] of Object.entries(headers || {})) hs.push(new HttpHeader(k, `${v}`));
+  const hs = [new HttpHeader("Accept", "application/json"), authorizationHeader()];
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (["authorization", "host"].includes(k.toLowerCase().trim())) throw Error("Cannot override BSM authentication or host headers");
+    hs.push(new HttpHeader(k, `${v}`));
+  }
   if (body !== undefined) {
     if (contentType.includes("x-www-form-urlencoded") && body && typeof body === "object") r.body = Object.entries(body).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
     else r.body = typeof body === "string" ? body : JSON.stringify(body);
@@ -200,13 +183,17 @@ async function rawRequest(path, method = "GET", body, query, headers = {}, retry
   }
   r.headers = hs;
   guard(true);
-  const res = await http.request(r);
-  guard();
-  if (res.status === 401 && retry) {
-    auth.token = "";
-    await authenticate(true);
-    return rawRequest(path, method, body, query, headers, false, contentType, detailed, guard)
+  let res;
+  try {
+    res = await http.request(r);
+  } catch (e) {
+    setHttpReady(false, "BSM HTTP request failed");
+    throw e;
   }
+  guard();
+  if (res.status === 401) setHttpReady(false, "Integration token rejected; check or rotate bsmApiAuthorization");
+  // A named token cannot be refreshed by logging in and a rejected mutation
+  // must not be retried automatically.
   let data = res.body;
   try {
     data = JSON.parse(res.body || "null")
@@ -407,12 +394,13 @@ export const BsmApi = {
   status: () => ({
     state: ws.state,
     authenticated: ws.authenticated,
-    httpReady: !!auth.token,
-    httpAuthenticated: !!auth.token,
+    httpReady: auth.ready,
+    httpAuthenticated: auth.ready,
     websocketState: ws.state,
     websocketAuthenticated: ws.authenticated,
-    ready: !!auth.token,
-    lastError: ws.lastError,
+    ready: auth.ready,
+    lastError: auth.lastError || ws.lastError,
+    httpLastError: auth.lastError,
     baseUrl: baseUrl(),
     wsUrl: wsUrl(),
     subscriptions: [...ws.topics],
@@ -519,13 +507,12 @@ async function connectWs(force = false) {
       try {
         previous?.close()
       } catch {}
-      const token = await authenticate(force),
-        url = wsUrl();
+      const url = wsUrl();
       if (!url) throw Error("BSM WebSocket URL unavailable");
       ws.state = "connecting";
       ws.authenticated = false;
       status();
-      const c = await websocket.connect(url);
+      const c = await websocket.connect(url, [authorizationHeader()]);
       if (!ws.topics.size) {
         c.close();
         return false
@@ -563,8 +550,7 @@ async function connectWs(force = false) {
       ws.state = "authenticating";
       status();
       c.send(JSON.stringify({
-        action: "authenticate",
-        token
+        action: "authenticate"
       }));
       system.runTimeout(() => {
         if (ws.client !== c || ws.authenticated) return;
@@ -572,7 +558,6 @@ async function connectWs(force = false) {
         try {
           c.close()
         } catch {}
-        auth.token = "";
         ws.state = "error";
         ws.lastError = "WebSocket authentication timed out";
         status();
@@ -768,7 +753,10 @@ async function handleIpc(ev) {
     else if (p.action === "subscribe") subscribe(p.topic, p.consumerId);
     else if (p.action === "unsubscribe") unsubscribe(p.topic, p.consumerId);
     else if (p.action === "unsubscribe-consumer") unsubscribeConsumer(p.consumerId);
-    else if (p.action === "status") status();
+    else if (p.action === "status") {
+      status();
+      if (!auth.ready) probeHttp();
+    }
     else if (p.action === "refresh-contract") refreshContract().catch(e => console.warn(`[${NAME}] contract refresh failed: ${e.message}`));
     else if (p.action === "operations") emit("bsmapi:operations", {
       operations
@@ -814,10 +802,12 @@ system.runInterval(() => {
 system.runTimeout(() => {
   console.log(`[${NAME}] v${VERSION} loaded with ${Object.keys(operations).length} OpenAPI operations and ${Object.keys(models).length} models.`);
   status();
+  probeHttp();
   if (variables.get("bsmApiDiscoverContract") === true) refreshContract().catch(() => {});
   // WebSocket ownership is consumer-driven. Consumers explicitly subscribe through bsmapi:control.
   // The API client does not open a WebSocket until at least one topic has been requested.
   system.runInterval(() => {
+    if (!auth.ready) probeHttp();
     if (ws.topics.size && !ws.client?.isOpen) connectWs().catch(() => {})
   }, 1200);
 }, 20);

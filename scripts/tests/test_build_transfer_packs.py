@@ -23,7 +23,8 @@ class PackBuildTests(unittest.TestCase):
                 self.assertIn("scripts/main.js", pack.namelist())
             with zipfile.ZipFile(Path(directory) / "first/transfer_ui_bsm_bundle.mcaddon") as bundle:
                 self.assertEqual(len(bundle.namelist()), 3)
-            self.assertTrue((Path(directory) / "first/bsm_addon_api_bridge.py").exists())
+            self.assertFalse((Path(directory) / "first/bsm_addon_api_bridge.py").exists())
+            self.assertIn("bsmApiAuthorization", (Path(directory) / "first/bsm_api_client-secrets.json.example").read_text())
 
     def test_verification_rejects_modified_pack_bytes(self):
         expected = {"manifest.json": b"{}", "scripts/main.js": b"export const value=1;"}
