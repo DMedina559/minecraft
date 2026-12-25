@@ -48,7 +48,7 @@ jobs:
 
   sync:
     needs: resolve-target
-    uses: DMedina559/.github/.github/workflows/reusable-sync-contracts.yml@7e276ce9e2924ef65553c7e14b396490b2dde0c7
+    uses: DMedina559/.github/.github/workflows/reusable-sync-contracts.yml@main
     with:
       target-branch: ${{ needs.resolve-target.outputs.branch }}
       backend-ref: ${{ inputs.backend_sha || github.event.client_payload.backend_sha || 'dev' }}
